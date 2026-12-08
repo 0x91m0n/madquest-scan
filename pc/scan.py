@@ -183,6 +183,11 @@ def colmap_path(override):
     return Path(path).resolve()
 
 
+def cudss_mapper_path():
+    path = ROOT / ".tools" / "colmap-4.2.1-cudss" / "bin" / "colmap.exe"
+    return path if path.is_file() else None
+
+
 def run_process(args):
     kwargs = {"creationflags": subprocess.CREATE_NO_WINDOW} if os.name == "nt" else {}
     if sys.stdout is not None and sys.stdout is not sys.__stdout__:
@@ -255,19 +260,48 @@ def ply_element_count(path, element):
     return 0
 
 
-def reconstruct(scan, output, executable, sparse_only, exhaustive, max_size):
+def select_alignment_pairs(pairs, limit):
+    if limit is None or len(pairs) <= limit:
+        return pairs
+    last = len(pairs) - 1
+    return [pairs[round(index * last / (limit - 1))] for index in range(limit)]
+
+
+def map_cameras(executable, gpu_mapper, database, images, output):
+    options = {"Mapper.ba_refine_sensor_from_rig": 0, "Mapper.ba_refine_focal_length": 0,
+               "Mapper.ba_refine_extra_params": 0}
+    if gpu_mapper is not None:
+        gpu_output = output / "sparse-gpu"
+        gpu_output.mkdir()
+        try:
+            print("Совмещение · запрашиваю CUDA/cuDSS для уточнения камер", flush=True)
+            run_colmap(gpu_mapper, "mapper", database_path=database, image_path=images,
+                       output_path=gpu_output, **options, **{"Mapper.ba_use_gpu": 1})
+            return select_model(executable, gpu_output)
+        except (subprocess.CalledProcessError, ValueError, OSError) as error:
+            print(f"Совмещение · CUDA/cuDSS прервалось. Повторяю уточнение на CPU. {error}", flush=True)
+
+    sparse = output / "sparse"
+    sparse.mkdir()
+    run_colmap(executable, "mapper", database_path=database, image_path=images, output_path=sparse, **options)
+    return select_model(executable, sparse)
+
+
+def reconstruct(scan, output, executable, sparse_only, exhaustive, max_size, *,
+                pair_limit=None, max_features=8192, gpu_mapper=None):
     meta, pairs, dropped, finished = read_scan(scan)
-    if len(pairs) < 6:
+    total_pairs = len(pairs)
+    if total_pairs < 6:
         raise ValueError("Для реконструкции нужно хотя бы шесть сохранённых пар с разных позиций")
     if not finished:
         print("Скан открыт или передан частично. Использую только целые пары.", flush=True)
+    pairs = select_alignment_pairs(pairs, pair_limit)
+    print(f"Совмещение · {len(pairs)} из {total_pairs} стереопар", flush=True)
     config = rig_config(meta)
     if output.exists() and any(output.iterdir()):
         raise ValueError("Папка реконструкции должна быть пустой. Выбери новую папку для следующего запуска.")
     output.mkdir(parents=True, exist_ok=True)
     images = output / "images"
-    sparse = output / "sparse"
-    sparse.mkdir()
     for eye in EYES:
         folder = images / eye
         folder.mkdir(parents=True)
@@ -283,17 +317,14 @@ def reconstruct(scan, output, executable, sparse_only, exhaustive, max_size):
     rig = output / "rig.json"
     write_json(rig, config)
     run_colmap(executable, "feature_extractor", database_path=database, image_path=images,
-               **{"ImageReader.single_camera_per_folder": 1, "SiftExtraction.max_num_features": 8192})
+               **{"ImageReader.single_camera_per_folder": 1, "SiftExtraction.max_num_features": max_features})
     run_colmap(executable, "rig_configurator", database_path=database, rig_config_path=rig)
     matching = {"FeatureMatching.guided_matching": 1}
     if not exhaustive:
         matching["SequentialMatching.overlap"] = 16
     run_colmap(executable, "exhaustive_matcher" if exhaustive else "sequential_matcher",
                database_path=database, **matching)
-    run_colmap(executable, "mapper", database_path=database, image_path=images, output_path=sparse,
-               **{"Mapper.ba_refine_sensor_from_rig": 0, "Mapper.ba_refine_focal_length": 0,
-                  "Mapper.ba_refine_extra_params": 0})
-    model, registered = select_model(executable, sparse)
+    model, registered = map_cameras(executable, gpu_mapper, database, images, output)
     print(f"Совмещено {registered}/{len(pairs) * 2} кадров", flush=True)
     if meta.get("mode") == "object":
         from object_region import align_target
@@ -303,7 +334,7 @@ def reconstruct(scan, output, executable, sparse_only, exhaustive, max_size):
             run_colmap(executable, "model_converter", input_path=model, output_path=temp, output_type="TXT")
             region = align_target(meta["object_target"], poses, Path(temp) / "images.txt")
         write_json(output / "object-region.json", region)
-    write_json(output / "report.json", dict(session=meta["id"], pairs=len(pairs), dropped=dropped,
+    write_json(output / "report.json", dict(session=meta["id"], pairs=total_pairs, used_pairs=len(pairs), dropped=dropped,
                                              registered_images=registered, sparse_model=str(model.relative_to(output)),
                                              mode=meta.get("mode", "room")))
     if sparse_only:
@@ -471,6 +502,7 @@ def train_splat(project, output, brush_override, colmap_override, steps, max_siz
         count = crop_ply(result, cropped, region, recenter=True)
         print(f"Зона объекта · {count:,} гауссиан", flush=True)
         result = cropped
+    print(f"Splat сохранён · {steps}/{steps}", flush=True)
     print(result, flush=True)
 
 
@@ -525,7 +557,8 @@ def main():
             if args.max_size < 320:
                 raise ValueError("--max-size должен быть не меньше 320")
             reconstruct(args.scan.resolve(), args.output.resolve(), colmap_path(args.colmap),
-                        args.sparse_only, args.exhaustive, args.max_size)
+                        args.sparse_only, args.exhaustive, args.max_size,
+                        gpu_mapper=cudss_mapper_path() if args.colmap is None else None)
     except (OSError, ValueError, KeyError, TypeError, subprocess.CalledProcessError) as error:
         print(f"Ошибка: {error}", file=sys.stderr)
         return 1

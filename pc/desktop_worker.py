@@ -61,11 +61,17 @@ def process_scan(source, project, kind, profile_name, destination):
     profile = PROFILES[profile_name]
     executable = scan.colmap_path(None)
     report_file = project / "report.json"
-    if not report_file.is_file():
-        scan.reconstruct(source, project, executable, True, False, 1728)
+    cached = report_file.is_file()
+    if not cached:
+        scan.reconstruct(source, project, executable, True, False, 1728,
+                         pair_limit=profile.alignment_pair_limit, max_features=profile.alignment_max_features,
+                         gpu_mapper=scan.cudss_mapper_path())
     report = scan.load_json(report_file)
     if report["session"] != scan.load_json(source / "scan.json")["id"]:
         raise ValueError("Папка результатов относится к другому скану")
+    if cached and "registered_images" in report and "pairs" in report:
+        used = report.get("used_pairs", report["pairs"])
+        print(f"Совмещено {report['registered_images']}/{used * 2} кадров", flush=True)
     destination.mkdir(parents=True, exist_ok=True)
     if kind == "splat":
         region = project / "object-region.json"

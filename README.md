@@ -30,7 +30,9 @@ Authorize USB debugging in the headset if prompted. Open **MadQuest Scan** from 
 3. Keep your hands and controllers below the cameras' view. The camera images contain whatever was physically in front of the headset. Hold either controller's stick to the left or right to slide the controls to the corresponding edge of your view. Release the stick to return the panel to the center.
 4. Select **Сохранить сейчас** or press **B / Y** to finish. You can also pause and continue the same scan.
 5. On Windows, select the scan and press **Забрать с Quest**. If the scan was saved to an external drive, use **Открыть папку скана…** and select the session folder containing `scan.json`.
-6. Choose **Gaussian Splat** and **Быстрый просмотр**, then click **Собрать Splat**. Use **Открыть Splat** once the first checkpoint is ready, at Brush step 1,000 after photo alignment. For a Blender mesh, choose **Текстурированная сетка**.
+6. Choose **Gaussian Splat** and **Быстрый просмотр**, then click **Собрать Splat**. The progress panel shows the current stage and counts reported by COLMAP or saved by Brush. Once step 1,000 is saved, **Открыть Splat** opens that snapshot in Brush while reconstruction continues. Open the latest export again to see the updated result. For a Blender mesh, choose **Текстурированная сетка**.
+
+Quick preview aligns up to 180 stereo pairs spread evenly through the capture. **Баланс** and **Детальный** align all saved pairs.
 
 Capture and reconstruction run locally. A scan folder may contain private photos and camera poses. Keep your own data under `scans/` or outside the repository. You can choose a writable USB drive as the capture folder on Quest or as the storage folder on Windows.
 
@@ -39,8 +41,8 @@ Capture and reconstruction run locally. A scan folder may contain private photos
 Install the local reconstruction tools below. Run the build from the repository root.
 
 ```powershell
-.\pc\build-desktop.ps1 -Release 0.4
-& '.\dist\0.4\MadQuest Scan\MadQuest Scan.exe'
+.\pc\build-desktop.ps1 -Release 0.7
+& '.\dist\0.7\MadQuest Scan\MadQuest Scan.exe'
 ```
 
 Run the desktop UI directly from source with uv.
@@ -52,6 +54,7 @@ uv run --python 3.13 --with-requirements pc/requirements-desktop.txt python pc/d
 ### Local reconstruction tools
 
 - Unzip `colmap-x64-windows-cuda.zip` and place the release at `.tools/colmap-4.2.1/` so `bin/colmap.exe` and its DLLs stay together. [COLMAP 4.2.1 release](https://github.com/colmap/colmap/releases/tag/4.2.1)
+- For GPU bundle adjustment, also unzip `COLMAP-4.2.1-windows-2022-CUDA-cuDSS-Caspar.zip` at `.tools/colmap-4.2.1-cudss/`. MadQuest Scan uses the CUDA-enabled Ceres solver in that build for camera alignment. It retries the mapper on CPU using the existing feature matches if the accelerated run fails. [Community COLMAP 4.2.1 build](https://github.com/lyehe/build_gpu_colmap/releases/tag/v4.2.1)
 - Unzip `brush-app-x86_64-pc-windows-msvc.zip` and place `brush_app.exe` at `.tools/brush-0.3.0/brush_app.exe`. [Brush 0.3.0 release](https://github.com/ArthurBrussee/brush/releases/tag/v0.3.0)
 - Enable access to ADB by setting `ANDROID_HOME` or putting the Android SDK's `platform-tools` directory on `PATH`. COLMAP, Brush, and Blender can also be found on `PATH`.
 
@@ -63,7 +66,7 @@ python -m pip install -r pc/requirements.txt
 python pc/scan.py reconstruct scans/SCAN_ID --output scans/SCAN_ID-model
 ```
 
-The textured export is `room.glb` or `object.glb`. The latter is cropped around the target zone. The desktop app keeps the initial camera alignment for future runs with different profiles. Reconstruction quality depends on lighting, texture, and overlap between views.
+The textured export is `room.glb` or `object.glb`. The latter is cropped around the target zone. The desktop app caches the preview alignment separately from the full alignment shared by the Balance and Detailed profiles. Reconstruction quality depends on lighting, texture, and overlap between views.
 
 ## Repository
 
